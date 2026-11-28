@@ -149,6 +149,18 @@ export function createRemoteServer(options: RemoteServerOptions): Express {
     }
   );
 
+  // Stateless server: there is no server-to-client SSE stream (GET) and no
+  // session to end (DELETE). The Streamable HTTP spec says answer 405 here;
+  // without a route the request never got a response and hung until the
+  // 300 s function timeout.
+  app.all("/mcp", (_req: Request, res: Response) => {
+    res.set("Allow", "POST").status(405).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Method not allowed." },
+      id: null,
+    });
+  });
+
   // Error handler
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     console.error("[Server] Error:", err);

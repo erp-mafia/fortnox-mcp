@@ -12,6 +12,10 @@ import {
   OAuthTokenRevocationRequest,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import {
+  InvalidGrantError,
+  InvalidTokenError,
+} from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { ITokenStorage } from "./storage/types.js";
 import { DatabaseTokenProvider } from "./databaseProvider.js";
 import { FORTNOX_SCOPES } from "./credentials.js";
@@ -207,12 +211,12 @@ export class FortnoxProxyOAuthProvider implements OAuthServerProvider {
     const payload = await this.verifyToken(refreshToken, "refresh");
 
     if (payload.clientId !== client.client_id) {
-      throw new Error("Client mismatch");
+      throw new InvalidGrantError("Client mismatch");
     }
 
     // Check if revoked
     if (this.revokedTokens.has(refreshToken)) {
-      throw new Error("Token has been revoked");
+      throw new InvalidGrantError("Token has been revoked");
     }
 
     // Issue new tokens
@@ -226,7 +230,7 @@ export class FortnoxProxyOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     // Check if revoked
     if (this.revokedTokens.has(token)) {
-      throw new Error("Token has been revoked");
+      throw new InvalidTokenError("Token has been revoked");
     }
 
     const payload = await this.verifyToken(token, "access");
@@ -300,27 +304,38 @@ export class FortnoxProxyOAuthProvider implements OAuthServerProvider {
     scopes: string[];
     exp: number;
   }> {
+    // An access token is checked by requireBearerAuth, which answers
+    // InvalidTokenError with 401 + WWW-Authenticate; a refresh token is checked
+    // by the token endpoint, which answers InvalidGrantError with 400
+    // invalid_grant. Any other error becomes a 500, and clients never recover
+    // from a 500: they neither refresh nor re-authorize.
+    const fail = (message: string) =>
+      expectedType === "access"
+        ? new InvalidTokenError(message)
+        : new InvalidGrantError(message);
+
+    let payload: jose.JWTPayload;
     try {
-      const { payload } = await jose.jwtVerify(token, this.jwtSecret, {
+      ({ payload } = await jose.jwtVerify(token, this.jwtSecret, {
         issuer: this.serverUrl,
-      });
-
-      if (payload.type !== expectedType) {
-        throw new Error(`Expected ${expectedType} token`);
-      }
-
-      return {
-        userId: payload.userId as string,
-        clientId: payload.clientId as string,
-        scopes: payload.scopes as string[],
-        exp: payload.exp as number,
-      };
+      }));
     } catch (error) {
       if (error instanceof jose.errors.JWTExpired) {
-        throw new Error("Token expired");
+        throw fail("Token expired");
       }
-      throw new Error("Invalid token");
+      throw fail("Invalid token");
     }
+
+    if (payload.type !== expectedType) {
+      throw fail(`Expected ${expectedType} token`);
+    }
+
+    return {
+      userId: payload.userId as string,
+      clientId: payload.clientId as string,
+      scopes: payload.scopes as string[],
+      exp: payload.exp as number,
+    };
   }
 
   private cleanupPendingAuthorizations(): void {

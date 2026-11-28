@@ -44,6 +44,11 @@ export default async function handler(
   // Convert Vercel request to Express-compatible format and handle
   return new Promise<void>((resolve) => {
     expressApp(req as any, res as any, () => {
+      // No route handled the request: answer it, or the invocation
+      // runs until the 300 s function timeout.
+      if (!res.headersSent) {
+        res.status(404).json({ error: "not_found" });
+      }
       resolve();
     });
   });
